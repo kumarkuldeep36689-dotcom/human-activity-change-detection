@@ -1,0 +1,730 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Human Activity Change Detection Portal</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Leaflet CSS & JS -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <!-- Chart.js -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <!-- FontAwesome Icons -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" />
+    <!-- React & ReactDOM -->
+    <script src="https://unpkg.com/react@18/umd/react.development.js" crossorigin></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js" crossorigin></script>
+    <!-- Babel compiler for JSX -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    
+    <style>
+        .map-container {
+            height: 520px;
+            border-radius: 0.75rem;
+            z-index: 10;
+        }
+        .custom-slider::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 16px;
+            height: 16px;
+            border-radius: 50%;
+            background: #3b82f6;
+            cursor: pointer;
+        }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-800 font-sans min-h-screen">
+
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef } = React;
+
+        function App() {
+            // Configuration states
+            const [presets, setPresets] = useState([]);
+            const [selectedPreset, setSelectedPreset] = useState("bengaluru");
+            const [sensitivity, setSensitivity] = useState(0.5);
+            const [minConfidence, setMinConfidence] = useState(0.55);
+            const [gsdMeters, setGsdMeters] = useState(10.0);
+            
+            // Coordinates Bounds
+            const [minLat, setMinLat] = useState(12.9200);
+            const [minLon, setMinLon] = useState(77.6200);
+            const [maxLat, setMaxLat] = useState(12.9800);
+            const [maxLon, setMaxLon] = useState(77.6900);
+            
+            // Custom Upload states
+            const [customT1, setCustomT1] = useState(null);
+            const [customT2, setCustomT2] = useState(null);
+            const [isCustomMode, setIsCustomMode] = useState(false);
+
+            // App execution states
+            const [loading, setLoading] = useState(false);
+            const [results, setResults] = useState(null);
+            const [comparisonOpacity, setComparisonOpacity] = useState(1.0);
+            const [activeTab, setActiveTab] = useState("map"); // map, charts, briefing
+            
+            // Map references
+            const mapRef = useRef(null);
+            const mapInstance = useRef(null);
+            const t1OverlayRef = useRef(null);
+            const t2OverlayRef = useRef(null);
+            const geojsonLayerRef = useRef(null);
+            
+            // Chart references
+            const areaChartRef = useRef(null);
+            const ratioChartRef = useRef(null);
+            const areaChartInstance = useRef(null);
+            const ratioChartInstance = useRef(null);
+
+            // Fetch presets on load
+            useEffect(() => {
+                fetch("/api/presets")
+                    .then(res => res.json())
+                    .then(data => {
+                        setPresets(data);
+                        if (data.length > 0) {
+                            loadPreset(data[0].id);
+                        }
+                    })
+                    .catch(err => console.error("Error loading presets:", err));
+            }, []);
+
+            // Set coordinates when preset changes
+            const loadPreset = (presetId) => {
+                setSelectedPreset(presetId);
+                setIsCustomMode(false);
+                fetch(`/api/presets/${presetId}`)
+                    .then(res => res.json())
+                    .then(data => {
+                        const bounds = data.metadata.bounds;
+                        setMinLat(bounds[0]);
+                        setMinLon(bounds[1]);
+                        setMaxLat(bounds[2]);
+                        setMaxLon(bounds[3]);
+                        setGsdMeters(data.metadata.gsd_meters);
+                    })
+                    .catch(err => console.error("Error getting preset detail:", err));
+            };
+
+            // Initialize Leaflet Map
+            useEffect(() => {
+                if (mapRef.current && !mapInstance.current) {
+                    mapInstance.current = L.map(mapRef.current).setView([12.95, 77.65], 13);
+                    L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
+                        attribution: '&copy; OpenStreetMap contributors &copy; CARTO'
+                    }).addTo(mapInstance.current);
+                }
+            }, [results]);
+
+            // Handle analysis execution
+            const runAnalysis = async () => {
+                setLoading(true);
+                const formData = new FormData();
+                
+                if (isCustomMode) {
+                    if (!customT1 || !customT2) {
+                        alert("Please select both Image T1 and Image T2 files.");
+                        setLoading(false);
+                        return;
+                    }
+                    formData.append("image_t1", customT1);
+                    formData.append("image_t2", customT2);
+                    formData.append("gsd_meters", gsdMeters);
+                    formData.append("bounds", JSON.stringify([minLat, minLon, maxLat, maxLon]));
+                } else {
+                    formData.append("preset_id", selectedPreset);
+                }
+                
+                formData.append("sensitivity", sensitivity);
+                formData.append("min_confidence", minConfidence);
+
+                try {
+                    const response = await fetch("/api/analyze", {
+                        method: "POST",
+                        body: formData
+                    });
+                    
+                    if (!response.ok) {
+                        const errData = await response.json();
+                        throw new Error(errData.detail || "Analysis failed");
+                    }
+                    
+                    const data = await response.json();
+                    setResults(data);
+                    setComparisonOpacity(1.0); // Reset opacity slider
+                    setActiveTab("map"); // Switch view to map
+                } catch (error) {
+                    alert("Error: " + error.message);
+                } finally {
+                    setLoading(false);
+                }
+            };
+
+            // Update map overlays when results change
+            useEffect(() => {
+                if (!results || !mapInstance.current) return;
+
+                const bounds = results.metadata.bounds;
+                const leafletBounds = [[bounds[0], bounds[1]], [bounds[2], bounds[3]]];
+
+                // 1. Center Map
+                mapInstance.current.fitBounds(leafletBounds);
+
+                // 2. Remove old overlays
+                if (t1OverlayRef.current) mapInstance.current.removeLayer(t1OverlayRef.current);
+                if (t2OverlayRef.current) mapInstance.current.removeLayer(t2OverlayRef.current);
+                if (geojsonLayerRef.current) mapInstance.current.removeLayer(geojsonLayerRef.current);
+
+                // 3. Add T1 and T2 overlays
+                t1OverlayRef.current = L.imageOverlay(results.image_t1_url, leafletBounds).addTo(mapInstance.current);
+                t2OverlayRef.current = L.imageOverlay(results.image_t2_url, leafletBounds, { opacity: comparisonOpacity }).addTo(mapInstance.current);
+
+                // 4. Add Vector Change Mask Polygons
+                const stylePolygon = (feature) => {
+                    return {
+                        fillColor: feature.properties.color,
+                        weight: 2,
+                        opacity: 0.9,
+                        color: feature.properties.color,
+                        fillOpacity: 0.45
+                    };
+                };
+
+                const onEachFeature = (feature, layer) => {
+                    const props = feature.properties;
+                    const tooltipContent = `<strong>${props.category}</strong><br/>Area: ${props.area_ha} ha`;
+                    layer.bindTooltip(tooltipContent, { sticky: true });
+
+                    const popupContent = `
+                        <div class="p-1">
+                            <h4 class="font-bold border-b pb-1 text-slate-800 text-sm">${props.category}</h4>
+                            <table class="text-xs mt-2 w-full">
+                                <tr><td class="font-semibold text-slate-500 py-1">Area:</td><td>${props.area_sqm.toLocaleString()} m² (${props.area_ha} ha)</td></tr>
+                                <tr><td class="font-semibold text-slate-500 py-1">AI Confidence:</td><td><strong>${props.confidence_pct}%</strong></td></tr>
+                                <tr><td class="font-semibold text-slate-500 py-1">Risk Assessment:</td><td><span class="px-1.5 py-0.5 rounded font-bold text-[10px] ${props.risk_level === 'Critical' ? 'bg-red-100 text-red-700' : (props.risk_level === 'High' ? 'bg-amber-100 text-amber-700' : 'bg-slate-100 text-slate-700')}">${props.risk_level}</span></td></tr>
+                                ${props.length_km > 0 ? `<tr><td class="font-semibold text-slate-500 py-1">Est. Length:</td><td>${props.length_km} km</td></tr>` : ''}
+                                <tr><td class="font-semibold text-slate-500 py-1">Centroid (Lat/Lon):</td><td>${props.centroid[0].toFixed(5)}, ${props.centroid[1].toFixed(5)}</td></tr>
+                            </table>
+                        </div>
+                    `;
+                    layer.bindPopup(popupContent);
+
+                    layer.on({
+                        mouseover: (e) => {
+                            const l = e.target;
+                            l.setStyle({ fillOpacity: 0.75, weight: 3 });
+                        },
+                        mouseout: (e) => {
+                            const l = e.target;
+                            l.setStyle({ fillOpacity: 0.45, weight: 2 });
+                        }
+                    });
+                };
+
+                geojsonLayerRef.current = L.geoJSON(results.geojson, {
+                    style: stylePolygon,
+                    onEachFeature: onEachFeature
+                }).addTo(mapInstance.current);
+
+            }, [results]);
+
+            // Adjust comparison opacity slider dynamically
+            useEffect(() => {
+                if (t2OverlayRef.current) {
+                    t2OverlayRef.current.setOpacity(comparisonOpacity);
+                }
+            }, [comparisonOpacity]);
+
+            // Render Charts when activeTab switches to 'charts'
+            useEffect(() => {
+                if (activeTab !== "charts" || !results) return;
+
+                const breakdown = results.statistics.core_answers.what.breakdown;
+                if (!breakdown || breakdown.length === 0) return;
+
+                const categories = breakdown.map(x => x.category);
+                const areas = breakdown.map(x => x.area_ha);
+                const colorsArr = breakdown.map(x => results.geojson.features.find(f => f.properties.category === x.category)?.properties.color || "#0284c7");
+
+                // Destroy old charts
+                if (areaChartInstance.current) areaChartInstance.current.destroy();
+                if (ratioChartInstance.current) ratioChartInstance.current.destroy();
+
+                // 1. Area Bar Chart
+                const ctxArea = areaChartRef.current.getContext("2d");
+                areaChartInstance.current = new Chart(ctxArea, {
+                    type: "bar",
+                    data: {
+                        labels: categories,
+                        datasets: [{
+                            label: "Area (Hectares)",
+                            data: areas,
+                            backgroundColor: colorsArr,
+                            borderWidth: 1,
+                            borderRadius: 4
+                        }]
+                    },
+                    options: {
+                        responsive: true,
+                        plugins: { legend: { display: false } },
+                        scales: { y: { beginAtZero: true, title: { display: true, text: 'Hectares' } } }
+                    }
+                });
+
+                // 2. Proportion Pie Chart
+                const ctxRatio = ratioChartRef.current.getContext("2d");
+                const shares = breakdown.map(x => x.pct_of_change);
+                ratioChartInstance.current = new Chart(ctxRatio, {
+                    type: "doughnut",
+                    data: {
+                        labels: categories,
+                        datasets: [{
+                            data: shares,
+                            backgroundColor: colorsArr,
+                            borderWidth: 1
+                        }]
+                    },
+                    options: {
+                        responsive: true,
+                        plugins: {
+                            legend: { position: "right", labels: { boxWidth: 12 } },
+                            tooltip: { callbacks: { label: (ctx) => ` ${ctx.label}: ${ctx.raw}%` } }
+                        }
+                    }
+                });
+
+            }, [activeTab, results]);
+
+            return (
+                <div class="flex flex-col min-h-screen">
+                    {/* Header */}
+                    <header class="bg-slate-900 text-white py-4 px-6 shadow-md flex items-center justify-between">
+                        <div class="flex items-center space-x-3">
+                            <span class="text-2xl">🛰️</span>
+                            <div>
+                                <h1 class="font-bold text-lg leading-tight tracking-wide">HUMAN ACTIVITY CHANGE DETECTION</h1>
+                                <p class="text-xs text-slate-400">Remote Sensing AI + Biophysical Index Processing</p>
+                            </div>
+                        </div>
+                        <div class="flex items-center space-x-2 bg-slate-800 px-3 py-1.5 rounded-lg border border-slate-700 text-xs">
+                            <span class="w-2.5 h-2.5 bg-green-500 rounded-full animate-pulse"></span>
+                            <span class="text-slate-300 font-medium">Siamese U-Net Model: Online</span>
+                        </div>
+                    </header>
+
+                    {/* Main content grid */}
+                    <main class="flex-grow p-5 grid grid-cols-1 lg:grid-cols-12 gap-5 max-w-7xl mx-auto w-full">
+                        {/* LEFT COLUMN: PARAMETERS & UPLOAD (4 cols) */}
+                        <section class="lg:col-span-4 bg-white p-5 rounded-xl border border-slate-200 shadow-sm flex flex-col space-y-4">
+                            <div>
+                                <h3 class="font-bold text-slate-800 text-base mb-2 border-b pb-2 flex items-center justify-between">
+                                    <span><i class="fa-solid fa-gears mr-2 text-blue-500"></i>Config Panel</span>
+                                    <span class="text-xs text-slate-400">Step 1</span>
+                                </h3>
+                                
+                                {/* Mode Selection Toggle */}
+                                <div class="grid grid-cols-2 gap-2 bg-slate-100 p-1 rounded-lg text-xs font-semibold mb-4">
+                                    <button 
+                                        type="button"
+                                        class={`py-1.5 rounded-md text-center transition-all ${!isCustomMode ? 'bg-white text-blue-600 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}
+                                        onClick={() => setIsCustomMode(false)}
+                                    >
+                                        Use Preset Data
+                                    </button>
+                                    <button 
+                                        type="button"
+                                        class={`py-1.5 rounded-md text-center transition-all ${isCustomMode ? 'bg-white text-blue-600 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}
+                                        onClick={() => setIsCustomMode(true)}
+                                    >
+                                        Custom Upload
+                                    </button>
+                                </div>
+
+                                {!isCustomMode ? (
+                                    /* PRESETS SELECTOR */
+                                    <div class="space-y-3">
+                                        <label class="block text-xs font-bold text-slate-500 uppercase tracking-wider">Select Geographical Region</label>
+                                        <select 
+                                            class="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 font-medium"
+                                            value={selectedPreset}
+                                            onChange={(e) => loadPreset(e.target.value)}
+                                        >
+                                            {presets.map(p => (
+                                                <option key={p.id} value={p.id}>{p.name} ({p.period})</option>
+                                            ))}
+                                        </select>
+                                        {presets.find(p => p.id === selectedPreset) && (
+                                            <p class="text-xs text-slate-500 italic bg-blue-50/50 p-2.5 rounded-lg border border-blue-100">
+                                                {presets.find(p => p.id === selectedPreset).description}
+                                            </p>
+                                        )}
+                                    </div>
+                                ) : (
+                                    /* CUSTOM FILE UPLOAD */
+                                    <div class="space-y-3 bg-slate-50 p-3 rounded-lg border border-slate-200">
+                                        <h4 class="text-xs font-bold text-slate-600 uppercase tracking-wide">Upload Custom GeoTiff/PNG/JPG</h4>
+                                        <div>
+                                            <label class="block text-[11px] font-semibold text-slate-500 mb-1">Image T1 (Past Base)</label>
+                                            <input 
+                                                type="file" 
+                                                accept="image/*"
+                                                class="w-full text-xs text-slate-500 file:mr-2 file:py-1 file:px-2.5 file:rounded-md file:border-0 file:text-xs file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100"
+                                                onChange={(e) => setCustomT1(e.target.files[0])}
+                                            />
+                                        </div>
+                                        <div>
+                                            <label class="block text-[11px] font-semibold text-slate-500 mb-1">Image T2 (Present Target)</label>
+                                            <input 
+                                                type="file" 
+                                                accept="image/*"
+                                                class="w-full text-xs text-slate-500 file:mr-2 file:py-1 file:px-2.5 file:rounded-md file:border-0 file:text-xs file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100"
+                                                onChange={(e) => setCustomT2(e.target.files[0])}
+                                            />
+                                        </div>
+                                        <div class="grid grid-cols-2 gap-2 mt-2">
+                                            <div>
+                                                <label class="block text-[10px] font-semibold text-slate-500 mb-0.5">GSD Resolution (m)</label>
+                                                <input 
+                                                    type="number" step="0.1" value={gsdMeters}
+                                                    class="w-full text-xs bg-white border border-slate-200 rounded p-1"
+                                                    onChange={(e) => setGsdMeters(parseFloat(e.target.value))}
+                                                />
+                                            </div>
+                                        </div>
+                                        <div class="border-t border-slate-200 pt-2 mt-1">
+                                            <span class="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">Coordinate Bounds</span>
+                                            <div class="grid grid-cols-2 gap-1.5 text-[10px]">
+                                                <div><label>Min Lat</label><input type="number" step="0.0001" value={minLat} class="w-full bg-white border border-slate-200 rounded p-0.5" onChange={(e)=>setMinLat(parseFloat(e.target.value))}/></div>
+                                                <div><label>Min Lon</label><input type="number" step="0.0001" value={minLon} class="w-full bg-white border border-slate-200 rounded p-0.5" onChange={(e)=>setMinLon(parseFloat(e.target.value))}/></div>
+                                                <div><label>Max Lat</label><input type="number" step="0.0001" value={maxLat} class="w-full bg-white border border-slate-200 rounded p-0.5" onChange={(e)=>setMaxLat(parseFloat(e.target.value))}/></div>
+                                                <div><label>Max Lon</label><input type="number" step="0.0001" value={maxLon} class="w-full bg-white border border-slate-200 rounded p-0.5" onChange={(e)=>setMaxLon(parseFloat(e.target.value))}/></div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+
+                            {/* TUNING SLIDERS */}
+                            <div class="space-y-4">
+                                <h3 class="font-bold text-slate-800 text-xs uppercase tracking-wider border-b pb-1 text-slate-500">Fine-Tuning Parameters</h3>
+                                
+                                <div>
+                                    <div class="flex justify-between text-xs font-semibold mb-1">
+                                        <span class="text-slate-600 flex items-center"><i class="fa-solid fa-sliders mr-1.5 text-blue-500"></i>Sensitivity</span>
+                                        <span class="text-blue-600 bg-blue-50 px-1.5 py-0.5 rounded font-mono">{sensitivity}</span>
+                                    </div>
+                                    <input 
+                                        type="range" min="0.1" max="0.9" step="0.05" 
+                                        class="w-full h-1.5 bg-slate-200 rounded-lg appearance-none cursor-pointer focus:outline-none focus:ring-0 custom-slider"
+                                        value={sensitivity}
+                                        onChange={(e) => setSensitivity(parseFloat(e.target.value))}
+                                    />
+                                    <p class="text-[10px] text-slate-400 mt-1">Adjusts change threshold. Higher catches minor variations; lower focuses on major anomalies.</p>
+                                </div>
+
+                                <div>
+                                    <div class="flex justify-between text-xs font-semibold mb-1">
+                                        <span class="text-slate-600 flex items-center"><i class="fa-solid fa-shield-halved mr-1.5 text-emerald-500"></i>Min AI Confidence</span>
+                                        <span class="text-emerald-600 bg-emerald-50 px-1.5 py-0.5 rounded font-mono">{minConfidence * 100}%</span>
+                                    </div>
+                                    <input 
+                                        type="range" min="0.4" max="0.95" step="0.05" 
+                                        class="w-full h-1.5 bg-slate-200 rounded-lg appearance-none cursor-pointer focus:outline-none focus:ring-0 custom-slider"
+                                        value={minConfidence}
+                                        onChange={(e) => setMinConfidence(parseFloat(e.target.value))}
+                                    />
+                                    <p class="text-[10px] text-slate-400 mt-1">Filters out predictions below this confidence. Suppresses seasonal/cloud false positives.</p>
+                                </div>
+                            </div>
+
+                            {/* TRIGGER BUTTON */}
+                            <button
+                                type="button"
+                                disabled={loading}
+                                class="w-full py-3 px-4 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg shadow-md transition-colors disabled:bg-slate-300 disabled:cursor-not-allowed flex items-center justify-center space-x-2 text-sm"
+                                onClick={runAnalysis}
+                            >
+                                {loading ? (
+                                    <>
+                                        <i class="fa-solid fa-spinner animate-spin"></i>
+                                        <span>Running Change Analysis...</span>
+                                    </>
+                                ) : (
+                                    <>
+                                        <i class="fa-solid fa-satellite mr-1"></i>
+                                        <span>Run AI Change Detection</span>
+                                    </>
+                                )}
+                            </button>
+                        </section>
+
+                        {/* RIGHT COLUMN: WORKSPACE MAP & METRICS (8 cols) */}
+                        <section class="lg:col-span-8 flex flex-col space-y-4">
+                            {/* IF NO RESULTS YET */}
+                            {!results ? (
+                                <div class="bg-white rounded-xl border border-slate-200 p-12 text-center shadow-sm flex-grow flex flex-col justify-center items-center">
+                                    <div class="w-20 h-20 bg-blue-50 text-blue-500 rounded-full flex items-center justify-center text-4xl mb-4 shadow-inner animate-pulse">
+                                        <i class="fa-solid fa-satellite-dish"></i>
+                                    </div>
+                                    <h2 class="font-bold text-slate-800 text-xl mb-2">Change Detection Workspace</h2>
+                                    <p class="text-slate-500 max-w-md mx-auto text-sm">
+                                        Select a preset or upload your own satellite images, then click "Run AI Change Detection" to generate spatial vector maps, statistics, and audit reports.
+                                    </p>
+                                    <div class="mt-6 flex space-x-3">
+                                        <button onClick={()=>loadPreset("bengaluru")} class="px-4 py-2 text-xs font-semibold text-blue-600 bg-blue-50 border border-blue-100 rounded-lg hover:bg-blue-100 transition-colors">Load Bengaluru Preset</button>
+                                        <button onClick={()=>loadPreset("amazon")} class="px-4 py-2 text-xs font-semibold text-emerald-600 bg-emerald-50 border border-emerald-100 rounded-lg hover:bg-emerald-100 transition-colors">Load Amazon Preset</button>
+                                    </div>
+                                </div>
+                            ) : (
+                                /* IF WORKSPACE HAS RESULT DATA */
+                                <div class="flex flex-col space-y-4 flex-grow">
+                                    
+                                    {/* 1. TABS NAVIGATION */}
+                                    <div class="bg-white border border-slate-200 rounded-xl shadow-sm p-1.5 flex items-center justify-between">
+                                        <div class="flex space-x-1 font-semibold text-xs">
+                                            <button 
+                                                onClick={() => setActiveTab("map")}
+                                                class={`px-4 py-2 rounded-lg flex items-center space-x-2 transition-all ${activeTab === 'map' ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100'}`}
+                                            >
+                                                <i class="fa-solid fa-map"></i>
+                                                <span>Change Map Overlay</span>
+                                            </button>
+                                            <button 
+                                                onClick={() => setActiveTab("charts")}
+                                                class={`px-4 py-2 rounded-lg flex items-center space-x-2 transition-all ${activeTab === 'charts' ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100'}`}
+                                            >
+                                                <i class="fa-solid fa-chart-pie"></i>
+                                                <span>KPI Distributions</span>
+                                            </button>
+                                            <button 
+                                                onClick={() => setActiveTab("briefing")}
+                                                class={`px-4 py-2 rounded-lg flex items-center space-x-2 transition-all ${activeTab === 'briefing' ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100'}`}
+                                            >
+                                                <i class="fa-solid fa-file-invoice"></i>
+                                                <span>Executive Briefing</span>
+                                            </button>
+                                        </div>
+                                        
+                                        <div class="flex items-center space-x-2">
+                                            <a 
+                                                href={results.report_url} 
+                                                target="_blank"
+                                                class="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold shadow-sm transition-colors flex items-center"
+                                            >
+                                                <i class="fa-solid fa-file-pdf mr-1.5"></i>PDF Report
+                                            </a>
+                                            <a 
+                                                href={results.geojson_url} 
+                                                download
+                                                class="px-3.5 py-1.5 bg-slate-800 hover:bg-slate-900 text-white rounded-lg text-xs font-bold shadow-sm transition-colors flex items-center"
+                                            >
+                                                <i class="fa-solid fa-download mr-1.5"></i>GeoJSON
+                                            </a>
+                                        </div>
+                                    </div>
+
+                                    {/* 2. TAB WORKSPACES */}
+                                    <div class="flex-grow bg-white rounded-xl border border-slate-200 p-4 shadow-sm min-h-[500px]">
+                                        
+                                        {/* MAP WORKSPACE */}
+                                        <div class={activeTab === 'map' ? 'block space-y-4' : 'hidden'}>
+                                            <div class="relative">
+                                                {/* Leaflet Map mount */}
+                                                <div ref={mapRef} class="map-container shadow-inner"></div>
+                                                
+                                                {/* Float Map Control: Bi-temporal slider */}
+                                                <div class="absolute bottom-4 left-4 bg-white/95 backdrop-blur px-4 py-2.5 rounded-lg shadow-lg border border-slate-200 z-[1000] w-64 flex flex-col space-y-1">
+                                                    <div class="flex justify-between text-[11px] font-bold text-slate-700">
+                                                        <span>Past (T1)</span>
+                                                        <span>Present (T2) Fader</span>
+                                                    </div>
+                                                    <input 
+                                                        type="range" min="0.0" max="1.0" step="0.02" 
+                                                        class="w-full h-1.5 bg-slate-200 rounded appearance-none cursor-pointer focus:outline-none custom-slider"
+                                                        value={comparisonOpacity}
+                                                        onChange={(e) => setComparisonOpacity(parseFloat(e.target.value))}
+                                                    />
+                                                    <p class="text-[9px] text-slate-400 italic">Drag to fade between Past and Present satellite frames.</p>
+                                                </div>
+                                                
+                                                {/* Float Map Legend */}
+                                                <div class="absolute top-4 right-4 bg-white/95 backdrop-blur p-3 rounded-lg shadow-lg border border-slate-200 z-[1000] w-52 text-xs flex flex-col space-y-1.5">
+                                                    <h4 class="font-bold text-slate-800 border-b pb-1">Activity Legend</h4>
+                                                    <div class="grid grid-cols-1 gap-1">
+                                                        <div class="flex items-center space-x-2"><span class="w-3 h-3 rounded bg-[#8b5cf6] opacity-60 border border-[#8b5cf6]"></span><span class="text-[10px]">New Buildings</span></div>
+                                                        <div class="flex items-center space-x-2"><span class="w-3 h-3 rounded bg-[#f59e0b] opacity-60 border border-[#f59e0b]"></span><span class="text-[10px]">Roads / Corridors</span></div>
+                                                        <div class="flex items-center space-x-2"><span class="w-3 h-3 rounded bg-[#06b6d4] opacity-60 border border-[#06b6d4]"></span><span class="text-[10px]">Industrial Expansion</span></div>
+                                                        <div class="flex items-center space-x-2"><span class="w-3 h-3 rounded bg-[#ef4444] opacity-60 border border-[#ef4444]"></span><span class="text-[10px]">Deforestation</span></div>
+                                                        <div class="flex items-center space-x-2"><span class="w-3 h-3 rounded bg-[#84cc16] opacity-60 border border-[#84cc16]"></span><span class="text-[10px]">Agriculture Conversion</span></div>
+                                                        <div class="flex items-center space-x-2"><span class="w-3 h-3 rounded bg-[#eab308] opacity-60 border border-[#eab308]"></span><span class="text-[10px]">Mining / Excavation</span></div>
+                                                        <div class="flex items-center space-x-2"><span class="w-3 h-3 rounded bg-[#ec4899] opacity-60 border border-[#ec4899]"></span><span class="text-[10px]">Urban Sprawl</span></div>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        </div>
+
+                                        {/* CHARTS WORKSPACE */}
+                                        <div class={activeTab === 'charts' ? 'block' : 'hidden'}>
+                                            <div class="grid grid-cols-1 md:grid-cols-2 gap-8 py-5">
+                                                <div class="flex flex-col items-center">
+                                                    <h4 class="font-bold text-sm text-slate-700 mb-4 uppercase tracking-wide">Area Changed (Hectares)</h4>
+                                                    <div class="w-full h-80 relative">
+                                                        <canvas ref={areaChartRef}></canvas>
+                                                    </div>
+                                                </div>
+                                                <div class="flex flex-col items-center">
+                                                    <h4 class="font-bold text-sm text-slate-700 mb-4 uppercase tracking-wide">Category Contributions (%)</h4>
+                                                    <div class="w-full h-80 relative flex justify-center">
+                                                        <canvas ref={ratioChartRef}></canvas>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        </div>
+
+                                        {/* EXECUTIVE BRIEFING WORKSPACE */}
+                                        <div class={activeTab === 'briefing' ? 'block space-y-6 py-4' : 'hidden'}>
+                                            <div class="bg-blue-50 border border-blue-200 rounded-xl p-5">
+                                                <h4 class="font-bold text-blue-800 text-sm flex items-center mb-2">
+                                                    <i class="fa-solid fa-circle-info mr-2"></i>
+                                                    AI Executive Assessment Summary
+                                                </h4>
+                                                <p class="text-blue-900 leading-relaxed text-sm">
+                                                    {results.statistics.ai_executive_briefing}
+                                                </p>
+                                            </div>
+
+                                            <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+                                                <div class="bg-slate-50 border border-slate-200 rounded-xl p-5">
+                                                    <h4 class="font-bold text-slate-800 text-sm border-b pb-2 mb-3 flex items-center">
+                                                        <i class="fa-solid fa-list-check mr-2 text-slate-500"></i>
+                                                        Detailed Class Inventory Breakdown
+                                                    </h4>
+                                                    <div class="overflow-x-auto">
+                                                        <table class="w-full text-xs text-left">
+                                                            <thead>
+                                                                <tr class="text-slate-500 border-b">
+                                                                    <th class="py-2">Category</th>
+                                                                    <th class="py-2 text-center">Count</th>
+                                                                    <th class="py-2 text-right">Area (ha)</th>
+                                                                    <th class="py-2 text-right">AI Confidence</th>
+                                                                </tr>
+                                                            </thead>
+                                                            <tbody>
+                                                                {results.statistics.core_answers.what.breakdown.map((item, idx) => (
+                                                                    <tr key={idx} class="border-b last:border-0 hover:bg-slate-100/50">
+                                                                        <td class="py-2.5 font-semibold text-slate-700">{item.category}</td>
+                                                                        <td class="py-2.5 text-center text-slate-500">{item.count}</td>
+                                                                        <td class="py-2.5 text-right font-mono font-medium">{item.area_ha.toFixed(2)}</td>
+                                                                        <td class="py-2.5 text-right"><span class="px-2 py-0.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded font-bold">{item.confidence_pct}%</span></td>
+                                                                    </tr>
+                                                                ))}
+                                                            </tbody>
+                                                        </table>
+                                                    </div>
+                                                </div>
+
+                                                <div class="bg-slate-50 border border-slate-200 rounded-xl p-5 flex flex-col space-y-4">
+                                                    <div>
+                                                        <h4 class="font-bold text-slate-800 text-sm border-b pb-2 mb-3 flex items-center">
+                                                            <i class="fa-solid fa-circle-exclamation mr-2 text-red-500"></i>
+                                                            Identified Hotspots & Risk Alert Levels
+                                                        </h4>
+                                                        <div class="space-y-2">
+                                                            {results.statistics.core_answers.where.top_hotspots.length > 0 ? (
+                                                                results.statistics.core_answers.where.top_hotspots.map((item, idx) => (
+                                                                    <div key={idx} class="bg-white border border-slate-200 rounded-lg p-2.5 flex items-center justify-between text-xs shadow-sm">
+                                                                        <div>
+                                                                            <span class="font-bold text-slate-700">{item.category}</span>
+                                                                            <p class="text-[10px] text-slate-400 mt-0.5">Centroid: {item.centroid[0].toFixed(4)}, {item.centroid[1].toFixed(4)}</p>
+                                                                        </div>
+                                                                        <div class="flex items-center space-x-2">
+                                                                            <span class="text-slate-500 font-medium">{item.area_ha} ha</span>
+                                                                            <span class={`px-1.5 py-0.5 rounded font-bold text-[9px] ${item.risk_level === 'Critical' ? 'bg-red-100 text-red-700 border border-red-200' : (item.risk_level === 'High' ? 'bg-amber-100 text-amber-700 border border-amber-200' : 'bg-slate-100 text-slate-600')}`}>
+                                                                                {item.risk_level}
+                                                                            </span>
+                                                                        </div>
+                                                                    </div>
+                                                                ))
+                                                            ) : (
+                                                                <p class="text-xs text-slate-400 italic">No significant hotspots classified.</p>
+                                                            )}
+                                                        </div>
+                                                    </div>
+                                                    
+                                                    <div class="border-t border-slate-200 pt-3 text-[11px] text-slate-400 space-y-1">
+                                                        <p><i class="fa-solid fa-circle-nodes mr-1.5"></i><strong>Sensor Alignment Calibration:</strong> {results.statistics.core_answers.confidence.sensor_calibration}</p>
+                                                        <p><i class="fa-solid fa-code-fork mr-1.5"></i><strong>System Integrity Score:</strong> {results.statistics.core_answers.confidence.noise_rejection_reliability}% reliability</p>
+                                                        <p><i class="fa-solid fa-database mr-1.5"></i><strong>Database Sync Status:</strong> <span class="font-semibold text-slate-500">{results.database_status}</span></p>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    {/* 3. CORE STATISTICS CARDS ROW */}
+                                    <div class="grid grid-cols-2 md:grid-cols-5 gap-3">
+                                        <div class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex flex-col justify-between">
+                                            <span class="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Changed Area</span>
+                                            <div class="flex items-baseline space-x-1 mt-1">
+                                                <span class="text-lg font-bold text-slate-800">{results.statistics.core_answers.how_much.total_changed_km2}</span>
+                                                <span class="text-xs font-semibold text-slate-500">km²</span>
+                                            </div>
+                                            <span class="text-[9px] text-slate-400 mt-1">{results.statistics.core_answers.how_much.total_changed_ha} Hectares</span>
+                                        </div>
+                                        <div class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex flex-col justify-between">
+                                            <span class="text-[10px] font-bold text-slate-400 uppercase tracking-wider">New Buildings</span>
+                                            <div class="flex items-baseline space-x-1 mt-1">
+                                                <span class="text-lg font-bold text-purple-600">{results.statistics.core_answers.how_much.new_buildings_count}</span>
+                                                <span class="text-xs font-semibold text-slate-500">units</span>
+                                            </div>
+                                            <span class="text-[9px] text-slate-400 mt-1">Found in urban clusters</span>
+                                        </div>
+                                        <div class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex flex-col justify-between">
+                                            <span class="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Road Expansion</span>
+                                            <div class="flex items-baseline space-x-1 mt-1">
+                                                <span class="text-lg font-bold text-amber-600">+{results.statistics.core_answers.how_much.road_network_added_km}</span>
+                                                <span class="text-xs font-semibold text-slate-500">km</span>
+                                            </div>
+                                            <span class="text-[9px] text-slate-400 mt-1">New logistics lines</span>
+                                        </div>
+                                        <div class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex flex-col justify-between">
+                                            <span class="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Deforestation</span>
+                                            <div class="flex items-baseline space-x-1 mt-1">
+                                                <span class="text-lg font-bold text-red-600">{results.statistics.core_answers.how_much.deforestation_ha}</span>
+                                                <span class="text-xs font-semibold text-slate-500">ha</span>
+                                            </div>
+                                            <span class="text-[9px] text-slate-400 mt-1">Forest canopy lost</span>
+                                        </div>
+                                        <div class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex flex-col justify-between col-span-2 md:col-span-1">
+                                            <span class="text-[10px] font-bold text-slate-400 uppercase tracking-wider">AI Confidence</span>
+                                            <div class="flex items-baseline space-x-1 mt-1">
+                                                <span class="text-lg font-bold text-emerald-600">{results.statistics.core_answers.confidence.overall_confidence_pct}</span>
+                                                <span class="text-xs font-semibold text-slate-500">%</span>
+                                            </div>
+                                            <span class="text-[9px] text-slate-400 mt-1">Core registration: {results.statistics.core_answers.confidence.registration_score_pct}%</span>
+                                        </div>
+                                    </div>
+                                    
+                                </div>
+                            )}
+                        </section>
+                    </main>
+
+                    {/* Footer */}
+                    <footer class="bg-slate-900 border-t border-slate-800 py-4 px-6 text-center text-xs text-slate-500">
+                        <p>© 2026 Satellite Human Activity Change Detection. Developed for Remote Sensing & Geospatial Auditing.</p>
+                    </footer>
+                </div>
+            );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById("root"));
+        root.render(<App />);
+    </script>
+</body>
+</html>

@@ -1,0 +1,16 @@
+{
+    "id": "amazon",
+    "name": "Amazon Deforestation",
+    "period": "2021 -> 2026",
+    "date_t1": "2021-07-22",
+    "date_t2": "2026-08-05",
+    "bounds": [
+        -3.42,
+        -62.25,
+        -3.36,
+        -62.18
+    ],
+    "gsd_meters": 10.0,
+    "sensor": "Sentinel-2 MSI",
+    "description": "Rainforest canopy loss, logging roads, and illegal agricultural conversions in the Amazon basin."
+}

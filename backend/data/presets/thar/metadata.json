@@ -1,0 +1,16 @@
+{
+    "id": "thar",
+    "name": "Thar Desert Mining",
+    "period": "2022 -> 2026",
+    "date_t1": "2022-10-05",
+    "date_t2": "2026-04-18",
+    "bounds": [
+        26.25,
+        72.6,
+        26.3,
+        72.67
+    ],
+    "gsd_meters": 5.0,
+    "sensor": "Landsat-8 OLI",
+    "description": "Open-cast mineral extraction, excavation pits, and dry waste dumps in the desert plains."
+}

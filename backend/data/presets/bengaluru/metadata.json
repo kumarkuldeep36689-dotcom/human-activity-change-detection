@@ -1,0 +1,16 @@
+{
+    "id": "bengaluru",
+    "name": "Bengaluru Urban Corridor",
+    "period": "2020 -> 2026",
+    "date_t1": "2020-03-15",
+    "date_t2": "2026-03-10",
+    "bounds": [
+        12.92,
+        77.62,
+        12.98,
+        77.69
+    ],
+    "gsd_meters": 10.0,
+    "sensor": "Sentinel-2 MSI",
+    "description": "Rapid urban expansion, highway construction, and industrial development in the eastern IT corridor."
+}
